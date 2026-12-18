@@ -85,6 +85,7 @@ func (m Model) Init() tea.Cmd {
 	return tea.Batch(
 		tea.EnterAltScreen,
 		tickCmd(m.tickRate),
+		m.windowTitle(),
 	)
 }
 
@@ -115,12 +116,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.selectedMatch--
 				m.currentInnings = 0
 				m.showBowling = false
+				cmds = append(cmds, m.windowTitle())
 			}
 		case key.Matches(msg, keys.Right):
 			if m.selectedMatch < len(m.app.Matches)-1 {
 				m.selectedMatch++
 				m.currentInnings = 0
 				m.showBowling = false
+				cmds = append(cmds, m.windowTitle())
 			}
 		case key.Matches(msg, keys.Up):
 			if m.currentInnings > 0 {
@@ -138,7 +141,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case refreshedMsg:
-		// The new data is already in place, so only a redraw is needed
+		cmds = append(cmds, m.windowTitle())
 
 	// Handle tick messages to update matches
 	case tickMsg:
@@ -194,6 +197,25 @@ func (m Model) View() string {
 
 // short reports whether the window needs the compact layout
 func (m Model) short() bool { return m.height < 48 }
+
+// windowTitle sets the terminal title to the score of the selected match
+func (m Model) windowTitle() tea.Cmd {
+	if m.selectedMatch >= len(m.app.Matches) {
+		return nil
+	}
+	info := m.app.Matches[m.selectedMatch].CricbuzzInfo
+	parts := []string{fmt.Sprintf("%s v %s", info.MatchHeader.Team1.ShortName, info.MatchHeader.Team2.ShortName)}
+	if list := info.Miniscore.MatchScoreDetails.InningsScoreList; len(list) > 0 {
+		latest := list[0]
+		for _, in := range list {
+			if in.InningsID > latest.InningsID {
+				latest = in
+			}
+		}
+		parts = append(parts, m.formatInningsScore(latest))
+	}
+	return tea.SetWindowTitle(strings.Join(parts, " · "))
+}
 
 // centerHorizontally centers the content horizontally in the terminal
 func (m Model) centerHorizontally(content string) string {
