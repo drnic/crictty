@@ -16,7 +16,7 @@ import (
 
 // URL constants for Cricbuzz API endpoints
 const (
-	CricbuzzURL               = "https://www.cricbuzz.com"
+	CricbuzzURL               = "https://www.cricbuzz.com/cricket-match/live-scores"
 	CricbuzzMatchAPI          = "https://www.cricbuzz.com/api/mcenter/comm/"
 	CricbuzzMatchScorecardAPI = "https://www.cricbuzz.com/api/mcenter/scorecard/"
 )
@@ -59,47 +59,45 @@ func (c *Client) GetAllLiveMatches() ([]models.MatchInfo, error) {
 		return nil, fmt.Errorf("failed to parse HTML: %v", err)
 	}
 
-	// Find all live matches in the navigation menu
+	// Match links carry a title such as "New Zealand vs Australia, 2nd Test - Live"
 	var matches []models.MatchInfo
-	doc.Find("nav.cb-mat-mnu a").Each(func(i int, s *goquery.Selection) {
-		text := strings.TrimSpace(s.Text())
-		if text == "" || text == "MATCHES" {
+	seen := map[uint64]bool{}
+	doc.Find("a[href^='/live-cricket-scores/']").Each(func(i int, s *goquery.Selection) {
+		title := strings.TrimSpace(s.AttrOr("title", ""))
+		cut := strings.LastIndex(title, " - ")
+		if cut < 0 || !isLiveState(title[cut+3:]) {
 			return
 		}
 
-		// Check if the match is live
-		parts := strings.Split(text, "-")
-		if len(parts) >= 2 && strings.TrimSpace(parts[1]) == "Live" {
-			href, exists := s.Attr("href")
-			if !exists {
-				return
-			}
-
-			// Extract match ID from the href
-			pathParts := strings.Split(href, "/")
-			if len(pathParts) < 3 {
-				return
-			}
-
-			// Convert match ID to uint32
-			matchID, err := strconv.ParseUint(pathParts[2], 10, 32)
-			if err != nil {
-				return
-			}
-
-			// Fetch match info using the match ID
-			matchInfo, err := c.GetMatchInfo(uint32(matchID))
-			if err != nil {
-				return
-			}
-
-			// Set the match short name and append to the matches slice
-			matchInfo.MatchShortName = strings.TrimSpace(parts[0])
-			matches = append(matches, matchInfo)
+		pathParts := strings.Split(s.AttrOr("href", ""), "/")
+		if len(pathParts) < 3 {
+			return
 		}
+		matchID, err := strconv.ParseUint(pathParts[2], 10, 32)
+		if err != nil || seen[matchID] {
+			return
+		}
+		seen[matchID] = true
+
+		matchInfo, err := c.GetMatchInfo(uint32(matchID))
+		if err != nil {
+			return
+		}
+		header := matchInfo.CricbuzzInfo.MatchHeader
+		matchInfo.MatchShortName = header.Team1.ShortName + " vs " + header.Team2.ShortName
+		matches = append(matches, matchInfo)
 	})
 
 	return matches, nil
+}
+
+// isLiveState reports whether a match state from the listing means play is under way or paused
+func isLiveState(state string) bool {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "live", "lunch", "tea", "dinner", "drinks", "innings break", "stumps":
+		return true
+	}
+	return false
 }
 
 // GetMatchInfo fetches detailed match information for a given match ID
