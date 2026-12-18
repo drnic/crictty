@@ -28,8 +28,7 @@ var (
 
 	rowStyle = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("7")).
-			Padding(0, 1).
-			MarginTop(1)
+			Padding(0, 1)
 
 	helpStyle = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("8"))

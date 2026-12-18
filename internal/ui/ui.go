@@ -180,22 +180,29 @@ func (m Model) View() string {
 	if m.selectedMatch < len(m.app.Matches) {
 		match := m.app.Matches[m.selectedMatch]
 		content.WriteString(m.renderMatchInfo(match))
-		var match_id = fmt.Sprintf("Match id : %d", match.CricbuzzMatchID)
-		content.WriteString(helpStyle.Render(match_id))
-		content.WriteString("\n")
+		if !m.short() {
+			content.WriteString(helpStyle.Render(fmt.Sprintf("Match id : %d", match.CricbuzzMatchID)))
+			content.WriteString("\n\n")
+		}
 	}
 
 	// Help
-	content.WriteString("\n")
 	content.WriteString(helpStyle.Render("q: quit • ←→: matches • ↑↓: innings • b: batting/bowling"))
 
 	return m.centerHorizontally(content.String())
 }
 
+// short reports whether the window needs the compact layout
+func (m Model) short() bool { return m.height < 48 }
+
 // centerHorizontally centers the content horizontally in the terminal
 func (m Model) centerHorizontally(content string) string {
+	top := 1
+	if m.short() {
+		top = 0
+	}
 	return lipgloss.NewStyle().
-		MarginTop(1).
+		MarginTop(top).
 		Width(m.width).
 		Align(lipgloss.Center).
 		Render(content)
@@ -230,7 +237,7 @@ func (m Model) renderMatchInfo(match models.MatchInfo) string {
 	var content strings.Builder
 
 	// Match header
-	if len(m.app.Matches) <= 1 {
+	if len(m.app.Matches) <= 1 && !m.short() {
 		header := fmt.Sprintf("%s vs %s - %s",
 			match.CricbuzzInfo.MatchHeader.Team1.ShortName,
 			match.CricbuzzInfo.MatchHeader.Team2.ShortName,
@@ -241,9 +248,14 @@ func (m Model) renderMatchInfo(match models.MatchInfo) string {
 	}
 
 	// Team scores
-	content.WriteString("\n")
+	if !m.short() {
+		content.WriteString("\n")
+	}
 	content.WriteString(m.renderTeamScores(match.CricbuzzInfo.Miniscore.MatchScoreDetails))
-	content.WriteString("\n\n")
+	content.WriteString("\n")
+	if !m.short() {
+		content.WriteString("\n")
+	}
 
 	// Current innings info
 	miniscore := match.CricbuzzInfo.Miniscore
@@ -361,7 +373,10 @@ func (m Model) renderCurrentInnings(miniscore models.CricbuzzMiniscore) string {
 	if miniscore.Status != "" {
 		statusStyled := statusStyle.Width(mainWidth).Align(lipgloss.Center)
 		content.WriteString(statusStyled.Render(miniscore.Status))
-		content.WriteString("\n\n\n")
+		content.WriteString("\n")
+		if !m.short() {
+			content.WriteString("\n\n")
+		}
 	}
 
 	var leftSide, rightSide strings.Builder
@@ -489,6 +504,9 @@ func (m Model) renderScorecardTabs() string {
 	}
 
 	tabs := lipgloss.JoinHorizontal(lipgloss.Center, battingTab, bowlingTab)
+	if m.short() {
+		return tabs
+	}
 	return lipgloss.NewStyle().MarginBottom(1).Render(tabs)
 }
 
@@ -538,7 +556,10 @@ func (m Model) renderBattingCard(batsmen []models.BatsmanInfo) string {
 		content.WriteString(rowStyle.Render(nameRow))
 		content.WriteString("\n")
 
-		// Dismissal info below name
+		// Dismissal info below name, left out when the window is too short
+		if m.short() {
+			continue
+		}
 		if isOut {
 			dismissalInfo := strings.TrimSpace(bat.Status)
 			dismissalRow := dismissalInfo
