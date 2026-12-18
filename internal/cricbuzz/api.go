@@ -29,7 +29,7 @@ type Client struct {
 // NewClient initializes a new Cricbuzz API client
 func NewClient() *Client {
 	return &Client{
-		httpClient: &http.Client{},
+		httpClient: &http.Client{Timeout: 15 * time.Second},
 	}
 }
 
@@ -111,6 +111,9 @@ func (c *Client) GetMatchInfo(matchID uint32) (models.MatchInfo, error) {
 	defer resp.Body.Close()
 
 	// Check if the response status is OK
+	if resp.StatusCode != http.StatusOK {
+		return models.MatchInfo{}, fmt.Errorf("match info: HTTP %s", resp.Status)
+	}
 	var cricbuzzJSON models.CricbuzzJSON
 	if err := json.NewDecoder(resp.Body).Decode(&cricbuzzJSON); err != nil {
 		return models.MatchInfo{}, fmt.Errorf("failed to decode JSON: %v", err)
@@ -139,6 +142,10 @@ func (c *Client) GetScorecard(matchID uint32) ([]models.MatchInningsInfo, error)
 		return nil, fmt.Errorf("failed to fetch scorecard: %v", err)
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("scorecard: HTTP %s", resp.Status)
+	}
 
 	var data scorecardJSON
 	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
