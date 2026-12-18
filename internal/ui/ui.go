@@ -172,15 +172,7 @@ func (m Model) View() string {
 
 	// Match tabs
 	if len(m.app.Matches) > 1 {
-		var tabs []string
-		for i, name := range m.app.GetMatchNames() {
-			style := tabStyle
-			if i == m.selectedMatch {
-				style = activeTabStyle
-			}
-			tabs = append(tabs, style.Render(name))
-		}
-		content.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, tabs...))
+		content.WriteString(renderMatchNav(m.app.GetMatchNames(), m.selectedMatch, m.width))
 		content.WriteString("\n")
 	}
 
@@ -198,6 +190,70 @@ func (m Model) View() string {
 	content.WriteString(helpStyle.Render("q: quit • ←→: matches • ↑↓: innings • b: batting/bowling"))
 
 	return m.centerHorizontally(content.String())
+}
+
+// renderMatchNav renders the match names as boxed tabs, or as a slim "a | b | c"
+// line when the boxes are wider than the window
+func renderMatchNav(names []string, selected, width int) string {
+	var tabs []string
+	for i, name := range names {
+		style := tabStyle
+		if i == selected {
+			style = activeTabStyle
+		}
+		tabs = append(tabs, style.Render(name))
+	}
+	boxes := lipgloss.JoinHorizontal(lipgloss.Top, tabs...)
+	if lipgloss.Width(boxes) <= width || selected >= len(names) {
+		return boxes
+	}
+
+	// Only the selected match keeps its format, to save space
+	items := make([]string, len(names))
+	for i, name := range names {
+		if i == selected {
+			items[i] = navActiveStyle.Render(name)
+			continue
+		}
+		if cut := strings.LastIndex(name, " - "); cut >= 0 {
+			name = name[:cut]
+		}
+		items[i] = navStyle.Render(name)
+	}
+
+	// Show as many neighbors of the selected match as fit, with arrows where
+	// more matches are hidden
+	line := func(first, last int) string {
+		s := strings.Join(items[first:last+1], helpStyle.Render(" | "))
+		if first > 0 {
+			s = helpStyle.Render("‹ ") + s
+		}
+		if last < len(items)-1 {
+			s += helpStyle.Render(" ›")
+		}
+		return s
+	}
+	fits := func(first, last int) bool {
+		return first >= 0 && last < len(items) && lipgloss.Width(line(first, last)) <= width
+	}
+	if fits(0, len(items)-1) {
+		return line(0, len(items)-1)
+	}
+	first, last := selected, selected
+	for {
+		grown := false
+		if fits(first, last+1) {
+			last++
+			grown = true
+		}
+		if fits(first-1, last) {
+			first--
+			grown = true
+		}
+		if !grown {
+			return line(first, last)
+		}
+	}
 }
 
 // short reports whether the window needs the compact layout
@@ -580,7 +636,11 @@ func (m Model) renderBattingCard(batsmen []models.BatsmanInfo) string {
 			bat.Sixes,
 			bat.StrikeRate)
 
-		content.WriteString(rowStyle.Render(nameRow))
+		style := rowStyle
+		if !isOut {
+			style = notOutRowStyle
+		}
+		content.WriteString(style.Render(nameRow))
 		content.WriteString("\n")
 
 		// Dismissal info below name, left out when the window is too short

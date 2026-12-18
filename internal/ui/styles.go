@@ -30,6 +30,17 @@ var (
 			Foreground(lipgloss.Color("7")).
 			Padding(0, 1)
 
+	// The default foreground makes the bold stand out from the gray rows
+	notOutRowStyle = lipgloss.NewStyle().
+			Bold(true).
+			Padding(0, 1)
+
+	navStyle = lipgloss.NewStyle()
+
+	navActiveStyle = lipgloss.NewStyle().
+			Bold(true).
+			Underline(true)
+
 	helpStyle = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("8"))
 )
