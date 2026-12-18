@@ -67,6 +67,7 @@ type Model struct {
 	tickRate       int
 	width          int
 	height         int
+	userQuit       bool
 }
 
 // NewModel creates a new Model instance with the given app and tick rate
@@ -79,6 +80,9 @@ func NewModel(app *app.App, tickRate int) Model {
 		tickRate:       tickRate,
 	}
 }
+
+// UserQuit reports whether the user pressed a quit key
+func (m Model) UserQuit() bool { return m.userQuit }
 
 // Init initializes the model, setting up the initial state and starting the tick command
 func (m Model) Init() tea.Cmd {
@@ -110,6 +114,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		switch {
 		case key.Matches(msg, keys.Quit):
+			m.userQuit = true
 			return m, tea.Quit
 		case key.Matches(msg, keys.Left):
 			if m.selectedMatch > 0 {

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/ashish0kumar/crictty/internal/app"
+	"github.com/ashish0kumar/crictty/internal/resume"
 	"github.com/ashish0kumar/crictty/internal/ui"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -47,6 +48,10 @@ func runCrictty(cmd *cobra.Command, args []string) error {
 	if matchID != "0" && !isValidMatchID(matchID) {
 		return fmt.Errorf("invalid match ID format")
 	}
+
+	// Ask the terminal to run this command again after it restarts
+	resumer := resume.New()
+	resumer.Report()
 
 	// Hide cursor during loading
 	fmt.Print("\033[?25l")       // Hide cursor
@@ -94,8 +99,15 @@ func runCrictty(cmd *cobra.Command, args []string) error {
 	model := ui.NewModel(cricketApp, tickRate)
 	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
 
-	if _, err := p.Run(); err != nil {
+	final, err := p.Run()
+	if err != nil {
 		return fmt.Errorf("error running program: %v", err)
+	}
+
+	// SIGTERM also ends the program without an error, but then the terminal may
+	// be closing and must keep the resume command
+	if m, ok := final.(ui.Model); ok && m.UserQuit() {
+		resumer.Clear()
 	}
 
 	return nil

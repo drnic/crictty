@@ -33,6 +33,7 @@ Beautiful, minimal TUI cricket scorecard viewer
 - **Innings Navigation:** Browse through all innings with ease
 - **Multi-Match Support:** Switch between multiple live matches
 - **Clean Interface:** Minimal, terminal-friendly design
+- **Program Resume:** Starts again after a supporting terminal, such as Rex, restarts
 
 ## Installation
 
@@ -93,6 +94,26 @@ crictty --help
 | **`↑`** **`↓`** | Navigate innings |
 | **`b`** | Toggle batting/bowling view |
 | **`q`** | Quit application |
+
+### Resume in Rex
+
+crictty supports the [Program Resume Protocol](https://www.superlogical.com/rex/docs/build/program-resume). After [Rex](https://www.superlogical.com/rex) restarts, it can run crictty again with the same flags.
+
+Rex resumes only the programs that a rule trusts. Add this rule to `~/.config/rex/init.lua`:
+
+```lua
+rex.set("resume.trust.crictty", {
+  command = { "crictty" },
+  flags = {
+    ["--match-id"] = { "keep", values = 1 },
+    ["-m"] = { "keep", values = 1 },
+    ["--tick-rate"] = { "keep", values = 1 },
+    ["-t"] = { "keep", values = 1 },
+  },
+})
+```
+
+Then run `rex config reload`. If you quit crictty with `q`, Rex does not resume it.
 
 ## Dependencies
 
