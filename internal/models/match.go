@@ -51,28 +51,28 @@ type CricbuzzMiniscore struct {
 
 // Batsman represents batting stats for a player as received from the API
 type Batsman struct {
-	BatBalls      uint32  `json:"batBalls"`
-	BatDots       uint32  `json:"batDots"`
-	BatFours      uint32  `json:"batFours"`
-	BatID         uint32  `json:"batId"`
-	BatName       string  `json:"batName"`
-	BatMins       uint32  `json:"batMins"`
-	BatSixes      uint32  `json:"batSixes"`
-	BatStrikeRate float32 `json:"batStrikeRate"`
-	BatRuns       uint32  `json:"batRuns"`
+	BatBalls      uint32  `json:"balls"`
+	BatDots       uint32  `json:"dots"`
+	BatFours      uint32  `json:"fours"`
+	BatID         uint32  `json:"id"`
+	BatName       string  `json:"name"`
+	BatMins       uint32  `json:"mins"`
+	BatSixes      uint32  `json:"sixes"`
+	BatStrikeRate float32 `json:"-"`
+	BatRuns       uint32  `json:"runs"`
 }
 
 // Bowler represents bowling stats for a player as received from the API
 type Bowler struct {
-	BowlID      uint32  `json:"bowlId"`
-	BowlName    string  `json:"bowlName"`
-	BowlMaidens uint32  `json:"bowlMaidens"`
-	BowlNoballs uint32  `json:"bowlNoballs"`
-	BowlOvs     float32 `json:"bowlOvs"`
-	BowlRuns    uint32  `json:"bowlRuns"`
-	BowlWides   uint32  `json:"bowlWides"`
-	BowlWkts    uint32  `json:"bowlWkts"`
-	BowlEcon    float32 `json:"bowlEcon"`
+	BowlID      uint32  `json:"id"`
+	BowlName    string  `json:"name"`
+	BowlMaidens uint32  `json:"maidens"`
+	BowlNoballs uint32  `json:"noballs"`
+	BowlOvs     float32 `json:"overs"`
+	BowlRuns    uint32  `json:"runs"`
+	BowlWides   uint32  `json:"wides"`
+	BowlWkts    uint32  `json:"wickets"`
+	BowlEcon    float32 `json:"-"`
 }
 
 // MatchScoreDetails contains overall match score and innings summary

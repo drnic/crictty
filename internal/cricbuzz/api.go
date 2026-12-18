@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -17,8 +17,8 @@ import (
 // URL constants for Cricbuzz API endpoints
 const (
 	CricbuzzURL               = "https://www.cricbuzz.com"
-	CricbuzzMatchAPI          = "https://www.cricbuzz.com/api/cricket-match/commentary/"
-	CricbuzzMatchScorecardAPI = "https://www.cricbuzz.com/api/html/cricket-scorecard/"
+	CricbuzzMatchAPI          = "https://www.cricbuzz.com/api/mcenter/comm/"
+	CricbuzzMatchScorecardAPI = "https://www.cricbuzz.com/api/mcenter/scorecard/"
 )
 
 // Client represents the Cricbuzz API client
@@ -42,35 +42,6 @@ func (c *Client) makeRequest(url string) (*http.Response, error) {
 	time.Sleep(time.Until(lastRequest.Add(requestInterval)))
 	lastRequest = time.Now()
 	return c.httpClient.Get(url)
-}
-
-// cleanHTML removes unnecessary HTML tags and attributes from the given HTML content
-func (c *Client) cleanHTML(htmlContent string) string {
-	if htmlContent == "" {
-		return ""
-	}
-
-	cleanText := htmlContent
-
-	re1 := regexp.MustCompile(`<span[^>]*class="[^"]*"[^>]*>`)
-	cleanText = re1.ReplaceAllString(cleanText, "")
-
-	cleanText = strings.ReplaceAll(cleanText, "</span>", "")
-
-	re2 := regexp.MustCompile(`<a[^>]*>`)
-	cleanText = re2.ReplaceAllString(cleanText, "")
-	cleanText = strings.ReplaceAll(cleanText, "</a>", "")
-
-	cleanText = strings.ReplaceAll(cleanText, "<strong>", "")
-	cleanText = strings.ReplaceAll(cleanText, "</strong>", "")
-
-	re3 := regexp.MustCompile(`<[^>]*>`)
-	cleanText = re3.ReplaceAllString(cleanText, "")
-
-	cleanText = strings.TrimSpace(cleanText)
-	cleanText = regexp.MustCompile(`\s+`).ReplaceAllString(cleanText, " ")
-
-	return cleanText
 }
 
 // GetAllLiveMatches fetches all live matches from Cricbuzz
@@ -171,163 +142,84 @@ func (c *Client) GetScorecard(matchID uint32) ([]models.MatchInningsInfo, error)
 	}
 	defer resp.Body.Close()
 
-	// Check if the response status is OK
-	doc, err := goquery.NewDocumentFromReader(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse scorecard HTML: %v", err)
+	var data scorecardJSON
+	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+		return nil, fmt.Errorf("failed to decode scorecard: %v", err)
 	}
 
 	var scorecard []models.MatchInningsInfo
-
-	// Iterate through the innings sections (1 to 4)
-	for i := 1; i <= 4; i++ {
-		selector := fmt.Sprintf("div[id=\"innings_%d\"]", i)
-		inningsDiv := doc.Find(selector)
-		if inningsDiv.Length() == 0 {
-			continue
+	for _, in := range data.ScoreCard {
+		var innings models.MatchInningsInfo
+		for _, k := range sortedKeys(in.BatTeamDetails.BatsmenData) {
+			b := in.BatTeamDetails.BatsmenData[k]
+			if b.OutDesc == "" { // yet to bat
+				continue
+			}
+			status := b.OutDesc
+			if status == "batting" {
+				status = "not out"
+			}
+			innings.BatsmanDetails = append(innings.BatsmanDetails, models.BatsmanInfo{
+				Name: b.Name, Status: status,
+				Runs: fmt.Sprint(b.Runs), Balls: fmt.Sprint(b.Balls),
+				Fours: fmt.Sprint(b.Fours), Sixes: fmt.Sprint(b.Sixes),
+				StrikeRate: fmt.Sprint(b.StrikeRate),
+			})
 		}
-
-		innings := c.parseInningsInfo(inningsDiv)
+		for _, k := range sortedKeys(in.BowlTeamDetails.BowlersData) {
+			b := in.BowlTeamDetails.BowlersData[k]
+			innings.BowlerDetails = append(innings.BowlerDetails, models.BowlerInfo{
+				Name: b.Name, Overs: fmt.Sprint(b.Overs), Maidens: fmt.Sprint(b.Maidens),
+				Runs: fmt.Sprint(b.Runs), Wickets: fmt.Sprint(b.Wickets),
+				NoBalls: fmt.Sprint(b.NoBalls), Wides: fmt.Sprint(b.Wides),
+				Economy: fmt.Sprint(b.Economy),
+			})
+		}
 		scorecard = append(scorecard, innings)
 	}
 
 	return scorecard, nil
 }
 
-// parseInningsInfo parses the innings information from the given goquery selection
-func (c *Client) parseInningsInfo(inningsDiv *goquery.Selection) models.MatchInningsInfo {
-	var innings models.MatchInningsInfo
-
-	// Extract innings ID from the div ID
-	inningsDiv.Find("div.cb-scrd-itms").Each(func(i int, s *goquery.Selection) {
-		divs := s.Find("div")
-		divCount := divs.Length()
-
-		if divCount >= 6 {
-			var firstCol, secondCol string
-			if divCount > 0 {
-				firstCol = strings.TrimSpace(divs.Eq(0).Text())
-			}
-			if divCount > 1 {
-				secondCol = strings.TrimSpace(divs.Eq(1).Text())
-			}
-
-			// Check if this is batting or bowling data
-			if c.isBattingRow(firstCol, secondCol, divCount) {
-
-				// Parse batting data
-				batsman := models.BatsmanInfo{}
-				divs.Each(func(j int, div *goquery.Selection) {
-					text := strings.TrimSpace(div.Text())
-					html, _ := div.Html()
-
-					switch j {
-					case 0:
-						batsman.Name = text
-					case 1:
-						batsman.Status = c.cleanHTML(html)
-					case 2:
-						batsman.Runs = c.cleanHTML(html)
-					case 3:
-						batsman.Balls = c.cleanHTML(html)
-					case 4:
-						batsman.Fours = c.cleanHTML(html)
-					case 5:
-						batsman.Sixes = c.cleanHTML(html)
-					case 6:
-						if j < divCount {
-							batsman.StrikeRate = c.cleanHTML(html)
-						}
-					}
-				})
-
-				if batsman.Name != "" &&
-					!strings.Contains(strings.ToLower(batsman.Name), "extras") &&
-					!strings.Contains(strings.ToLower(batsman.Name), "total") &&
-					!strings.Contains(strings.ToLower(batsman.Name), "fall of wickets") {
-					innings.BatsmanDetails = append(innings.BatsmanDetails, batsman)
-				}
-			} else {
-
-				// Parse bowling data
-				bowler := models.BowlerInfo{}
-				divs.Each(func(j int, div *goquery.Selection) {
-					text := strings.TrimSpace(div.Text())
-					html, _ := div.Html()
-
-					switch j {
-					case 0:
-						bowler.Name = text
-					case 1:
-						bowler.Overs = c.cleanHTML(html)
-					case 2:
-						bowler.Maidens = c.cleanHTML(html)
-					case 3:
-						bowler.Runs = c.cleanHTML(html)
-					case 4:
-						bowler.Wickets = c.cleanHTML(html)
-					case 5:
-						bowler.NoBalls = c.cleanHTML(html)
-					case 6:
-						bowler.Wides = c.cleanHTML(html)
-					case 7:
-						if j < divCount {
-							bowler.Economy = c.cleanHTML(html)
-						}
-					}
-				})
-
-				if bowler.Name != "" {
-					innings.BowlerDetails = append(innings.BowlerDetails, bowler)
-				}
-			}
-		}
-	})
-
-	return innings
+// scorecardJSON is the part of the scorecard response that the UI shows
+type scorecardJSON struct {
+	ScoreCard []struct {
+		BatTeamDetails struct {
+			BatsmenData map[string]struct {
+				Name       string `json:"batName"`
+				Runs       int    `json:"runs"`
+				Balls      int    `json:"balls"`
+				Fours      int    `json:"fours"`
+				Sixes      int    `json:"sixes"`
+				StrikeRate any    `json:"strikeRate"`
+				OutDesc    string `json:"outDesc"`
+			} `json:"batsmenData"`
+		} `json:"batTeamDetails"`
+		BowlTeamDetails struct {
+			BowlersData map[string]struct {
+				Name    string `json:"bowlName"`
+				Overs   any    `json:"overs"`
+				Maidens int    `json:"maidens"`
+				Runs    int    `json:"runs"`
+				Wickets int    `json:"wickets"`
+				Economy any    `json:"economy"`
+				NoBalls int    `json:"no_balls"`
+				Wides   int    `json:"wides"`
+			} `json:"bowlersData"`
+		} `json:"bowlTeamDetails"`
+	} `json:"scoreCard"`
 }
 
-// isBattingRow determines if the given row represents batting data based on its content
-func (c *Client) isBattingRow(firstCol, secondCol string, divCount int) bool {
-	// Common batting status indicators
-	battingStatuses := []string{
-		"not out", "c ", "b ", "lbw", "run out", "st ", "hit wicket",
-		"obstructing", "handled", "timed out", "*",
+// sortedKeys orders keys such as "bat_2" and "bat_10" by their number
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
 	}
-
-	// Common bowling indicators (overs format like "4.0", "10.2")
-	oversPattern := regexp.MustCompile(`^\d+\.\d+$`)
-
-	// If first column is empty, assume it's not batting
-	if oversPattern.MatchString(secondCol) {
-		return false
+	num := func(k string) int {
+		n, _ := strconv.Atoi(k[strings.LastIndex(k, "_")+1:])
+		return n
 	}
-
-	// Check if the second column contains any batting status
-	for _, status := range battingStatuses {
-		if strings.Contains(strings.ToLower(secondCol), status) {
-			return true
-		}
-	}
-
-	// Skip rows that are not relevant to batting
-	skipRows := []string{
-		"extras", "total", "fall of wickets", "bowler", "overs", "maidens",
-		"runs", "wickets", "economy", "nb", "wd",
-	}
-
-	// Check if the first or second column contains any skip indicators
-	for _, skip := range skipRows {
-		if strings.Contains(strings.ToLower(firstCol), skip) ||
-			strings.Contains(strings.ToLower(secondCol), skip) {
-			return false
-		}
-	}
-
-	// If there are 6 to 8 columns and the first column is not empty, assume it's batting
-	if divCount >= 6 && divCount <= 8 && firstCol != "" {
-		return true
-	}
-
-	return false
+	sort.Slice(keys, func(i, j int) bool { return num(keys[i]) < num(keys[j]) })
+	return keys
 }
