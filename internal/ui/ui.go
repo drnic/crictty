@@ -55,6 +55,9 @@ var keys = keyMap{
 
 type tickMsg time.Time
 
+// refreshedMsg redraws the screen once new match data arrives
+type refreshedMsg struct{}
+
 // Model represents the state of the application
 type Model struct {
 	app            *app.App
@@ -134,18 +137,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.showBowling = !m.showBowling
 		}
 
+	case refreshedMsg:
+		// The new data is already in place, so only a redraw is needed
+
 	// Handle tick messages to update matches
 	case tickMsg:
 		cmds = append(cmds, tea.Cmd(func() tea.Msg {
 			if err := m.app.UpdateMatches(); err != nil {
 				return err
 			}
-			return nil
-		}))
+			return refreshedMsg{}
+		}), tickCmd(m.tickRate))
 	}
 
-	// Always schedule the next tick unless quitting
-	cmds = append(cmds, tickCmd(m.tickRate))
 	return m, tea.Batch(cmds...)
 }
 
