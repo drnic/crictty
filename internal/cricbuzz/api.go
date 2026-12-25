@@ -3,22 +3,22 @@ package cricbuzz
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/ashish0kumar/crictty/internal/models"
-
-	"github.com/PuerkitoBio/goquery"
 )
 
-// URL constants for Cricbuzz API endpoints
+// URL constants for Cricbuzz endpoints
 const (
-	CricbuzzURL               = "https://www.cricbuzz.com"
-	CricbuzzMatchAPI          = "https://www.cricbuzz.com/api/cricket-match/commentary/"
-	CricbuzzMatchScorecardAPI = "https://www.cricbuzz.com/api/html/cricket-scorecard/"
+	CricbuzzLiveScoresURL     = "https://www.cricbuzz.com/cricket-match/live-scores"
+	CricbuzzMatchAPI          = "https://www.cricbuzz.com/api/mcenter/comm/"
+	CricbuzzMatchScorecardAPI = "https://www.cricbuzz.com/api/mcenter/scorecard/"
 )
 
 // Client represents the Cricbuzz API client
@@ -29,7 +29,7 @@ type Client struct {
 // NewClient initializes a new Cricbuzz API client
 func NewClient() *Client {
 	return &Client{
-		httpClient: &http.Client{},
+		httpClient: &http.Client{Timeout: 20 * time.Second},
 	}
 }
 
@@ -37,117 +37,118 @@ const requestInterval = 1 * time.Second
 
 var lastRequest time.Time
 
-// makeRequest performs an HTTP GET request to the specified URL with rate limiting
-func (c *Client) makeRequest(url string) (*http.Response, error) {
+// get fetches the specified URL with rate limiting and returns its body
+func (c *Client) get(url string) ([]byte, error) {
 	time.Sleep(time.Until(lastRequest.Add(requestInterval)))
 	lastRequest = time.Now()
-	return c.httpClient.Get(url)
-}
 
-// cleanHTML removes unnecessary HTML tags and attributes from the given HTML content
-func (c *Client) cleanHTML(htmlContent string) string {
-	if htmlContent == "" {
-		return ""
-	}
-
-	cleanText := htmlContent
-
-	re1 := regexp.MustCompile(`<span[^>]*class="[^"]*"[^>]*>`)
-	cleanText = re1.ReplaceAllString(cleanText, "")
-
-	cleanText = strings.ReplaceAll(cleanText, "</span>", "")
-
-	re2 := regexp.MustCompile(`<a[^>]*>`)
-	cleanText = re2.ReplaceAllString(cleanText, "")
-	cleanText = strings.ReplaceAll(cleanText, "</a>", "")
-
-	cleanText = strings.ReplaceAll(cleanText, "<strong>", "")
-	cleanText = strings.ReplaceAll(cleanText, "</strong>", "")
-
-	re3 := regexp.MustCompile(`<[^>]*>`)
-	cleanText = re3.ReplaceAllString(cleanText, "")
-
-	cleanText = strings.TrimSpace(cleanText)
-	cleanText = regexp.MustCompile(`\s+`).ReplaceAllString(cleanText, " ")
-
-	return cleanText
-}
-
-// GetAllLiveMatches fetches all live matches from Cricbuzz
-func (c *Client) GetAllLiveMatches() ([]models.MatchInfo, error) {
-	// Fetch the Cricbuzz homepage to get live matches
-	resp, err := c.makeRequest(CricbuzzURL)
+	resp, err := c.httpClient.Get(url)
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch cricbuzz homepage: %v", err)
+		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected status %s", resp.Status)
+	}
+	return io.ReadAll(resp.Body)
+}
 
-	// Parse the HTML response
-	doc, err := goquery.NewDocumentFromReader(resp.Body)
+// LiveMatch identifies a match that is currently being played
+type LiveMatch struct {
+	ID        uint32
+	ShortName string
+}
+
+// GetLiveMatches lists the matches currently being played
+func (c *Client) GetLiveMatches() ([]LiveMatch, error) {
+	page, err := c.get(CricbuzzLiveScoresURL)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse HTML: %v", err)
+		return nil, fmt.Errorf("failed to fetch live scores: %v", err)
+	}
+	return parseLiveMatches(page)
+}
+
+// The page embeds its data as a sequence of JSON string fragments
+var pageDataPattern = regexp.MustCompile(`self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)`)
+
+// parseLiveMatches extracts the in-progress matches from the live scores page
+func parseLiveMatches(page []byte) ([]LiveMatch, error) {
+	var data strings.Builder
+	for _, m := range pageDataPattern.FindAllSubmatch(page, -1) {
+		var fragment string
+		if err := json.Unmarshal(m[1], &fragment); err == nil {
+			data.WriteString(fragment)
+		}
 	}
 
-	// Find all live matches in the navigation menu
-	var matches []models.MatchInfo
-	doc.Find("nav.cb-mat-mnu a").Each(func(i int, s *goquery.Selection) {
-		text := strings.TrimSpace(s.Text())
-		if text == "" || text == "MATCHES" {
-			return
+	const marker = `"matchInfo":{`
+	var matches []LiveMatch
+	found := false
+	seen := map[uint32]bool{}
+	for rest := data.String(); ; {
+		i := strings.Index(rest, marker)
+		if i < 0 {
+			break
 		}
+		rest = rest[i+len(marker)-1:]
 
-		// Check if the match is live
-		parts := strings.Split(text, "-")
-		if len(parts) >= 2 && strings.TrimSpace(parts[1]) == "Live" {
-			href, exists := s.Attr("href")
-			if !exists {
-				return
-			}
-
-			// Extract match ID from the href
-			pathParts := strings.Split(href, "/")
-			if len(pathParts) < 3 {
-				return
-			}
-
-			// Convert match ID to uint32
-			matchID, err := strconv.ParseUint(pathParts[2], 10, 32)
-			if err != nil {
-				return
-			}
-
-			// Fetch match info using the match ID
-			matchInfo, err := c.GetMatchInfo(uint32(matchID))
-			if err != nil {
-				return
-			}
-
-			// Set the match short name and append to the matches slice
-			matchInfo.MatchShortName = strings.TrimSpace(parts[0])
-			matches = append(matches, matchInfo)
+		var info struct {
+			MatchID uint32 `json:"matchId"`
+			State   string `json:"state"`
+			Team1   struct {
+				ShortName string `json:"teamSName"`
+			} `json:"team1"`
+			Team2 struct {
+				ShortName string `json:"teamSName"`
+			} `json:"team2"`
 		}
-	})
+		if err := json.NewDecoder(strings.NewReader(rest)).Decode(&info); err != nil || info.MatchID == 0 {
+			continue
+		}
+		found = true
+		if seen[info.MatchID] || !isLive(info.State) {
+			continue
+		}
+		seen[info.MatchID] = true
+		matches = append(matches, LiveMatch{
+			ID:        info.MatchID,
+			ShortName: info.Team1.ShortName + " vs " + info.Team2.ShortName,
+		})
+	}
 
+	// Distinguish "nothing on right now" from "the page layout changed"
+	if !found {
+		return nil, fmt.Errorf("no match data found on the live scores page")
+	}
 	return matches, nil
+}
+
+// isLive reports whether a match state means play is under way, breaks included
+func isLive(state string) bool {
+	switch state {
+	case "", "Preview", "Upcoming", "Complete", "Abandon":
+		return false
+	}
+	return true
 }
 
 // GetMatchInfo fetches detailed match information for a given match ID
 func (c *Client) GetMatchInfo(matchID uint32) (models.MatchInfo, error) {
-	// Construct the URL for the match API
 	url := fmt.Sprintf("%s%d", CricbuzzMatchAPI, matchID)
-	resp, err := c.makeRequest(url)
+	body, err := c.get(url)
 	if err != nil {
 		return models.MatchInfo{}, fmt.Errorf("failed to fetch match info: %v", err)
 	}
-	defer resp.Body.Close()
 
-	// Check if the response status is OK
 	var cricbuzzJSON models.CricbuzzJSON
-	if err := json.NewDecoder(resp.Body).Decode(&cricbuzzJSON); err != nil {
+	if err := json.Unmarshal(body, &cricbuzzJSON); err != nil {
 		return models.MatchInfo{}, fmt.Errorf("failed to decode JSON: %v", err)
 	}
+	if cricbuzzJSON.MatchHeader.MatchID == 0 {
+		return models.MatchInfo{}, fmt.Errorf("match %d not found", matchID)
+	}
 
-	// Check if the match is complete
+	// The scorecard is optional, matches that have not started have none
 	scorecard, err := c.GetScorecard(matchID)
 	if err != nil {
 		scorecard = []models.MatchInningsInfo{}
@@ -158,176 +159,110 @@ func (c *Client) GetMatchInfo(matchID uint32) (models.MatchInfo, error) {
 		CricbuzzMatchAPILink: url,
 		CricbuzzInfo:         cricbuzzJSON,
 		Scorecard:            scorecard,
+		LastUpdated:          time.Now(),
 	}, nil
 }
 
 // GetScorecard fetches the scorecard for a given match ID
 func (c *Client) GetScorecard(matchID uint32) ([]models.MatchInningsInfo, error) {
-	// Construct the URL for the scorecard API
-	url := fmt.Sprintf("%s%d", CricbuzzMatchScorecardAPI, matchID)
-	resp, err := c.makeRequest(url)
+	body, err := c.get(fmt.Sprintf("%s%d", CricbuzzMatchScorecardAPI, matchID))
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch scorecard: %v", err)
 	}
-	defer resp.Body.Close()
+	return parseScorecard(body)
+}
 
-	// Check if the response status is OK
-	doc, err := goquery.NewDocumentFromReader(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse scorecard HTML: %v", err)
+// parseScorecard converts the scorecard API response into innings details
+func parseScorecard(body []byte) ([]models.MatchInningsInfo, error) {
+	var raw struct {
+		ScoreCard []struct {
+			InningsID      uint32 `json:"inningsId"`
+			BatTeamDetails struct {
+				BatsmenData map[string]struct {
+					Name       string     `json:"batName"`
+					OutDesc    string     `json:"outDesc"`
+					Runs       models.Num `json:"runs"`
+					Balls      models.Num `json:"balls"`
+					Fours      models.Num `json:"fours"`
+					Sixes      models.Num `json:"sixes"`
+					StrikeRate models.Num `json:"strikeRate"`
+				} `json:"batsmenData"`
+			} `json:"batTeamDetails"`
+			BowlTeamDetails struct {
+				BowlersData map[string]struct {
+					Name    string     `json:"bowlName"`
+					Overs   models.Num `json:"overs"`
+					Maidens models.Num `json:"maidens"`
+					Runs    models.Num `json:"runs"`
+					Wickets models.Num `json:"wickets"`
+					NoBalls models.Num `json:"no_balls"`
+					Wides   models.Num `json:"wides"`
+					Economy models.Num `json:"economy"`
+				} `json:"bowlersData"`
+			} `json:"bowlTeamDetails"`
+			ScoreDetails struct {
+				RevisedOvers models.Num `json:"revisedOvers"`
+			} `json:"scoreDetails"`
+		} `json:"scoreCard"`
 	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, fmt.Errorf("failed to decode scorecard: %v", err)
+	}
+	sort.SliceStable(raw.ScoreCard, func(i, j int) bool {
+		return raw.ScoreCard[i].InningsID < raw.ScoreCard[j].InningsID
+	})
 
 	var scorecard []models.MatchInningsInfo
-
-	// Iterate through the innings sections (1 to 4)
-	for i := 1; i <= 4; i++ {
-		selector := fmt.Sprintf("div[id=\"innings_%d\"]", i)
-		inningsDiv := doc.Find(selector)
-		if inningsDiv.Length() == 0 {
-			continue
+	for _, in := range raw.ScoreCard {
+		innings := models.MatchInningsInfo{RevisedOvers: float64(in.ScoreDetails.RevisedOvers)}
+		for _, k := range orderedKeys(in.BatTeamDetails.BatsmenData) {
+			b := in.BatTeamDetails.BatsmenData[k]
+			if b.OutDesc == "" && b.Balls == 0 {
+				continue // yet to bat
+			}
+			innings.BatsmanDetails = append(innings.BatsmanDetails, models.BatsmanInfo{
+				Name:       b.Name,
+				Status:     b.OutDesc,
+				Runs:       num(b.Runs),
+				Balls:      num(b.Balls),
+				Fours:      num(b.Fours),
+				Sixes:      num(b.Sixes),
+				StrikeRate: fmt.Sprintf("%.2f", b.StrikeRate),
+			})
 		}
-
-		innings := c.parseInningsInfo(inningsDiv)
+		for _, k := range orderedKeys(in.BowlTeamDetails.BowlersData) {
+			b := in.BowlTeamDetails.BowlersData[k]
+			innings.BowlerDetails = append(innings.BowlerDetails, models.BowlerInfo{
+				Name:    b.Name,
+				Overs:   num(b.Overs),
+				Maidens: num(b.Maidens),
+				Runs:    num(b.Runs),
+				Wickets: num(b.Wickets),
+				NoBalls: num(b.NoBalls),
+				Wides:   num(b.Wides),
+				Economy: fmt.Sprintf("%.2f", b.Economy),
+			})
+		}
 		scorecard = append(scorecard, innings)
 	}
-
 	return scorecard, nil
 }
 
-// parseInningsInfo parses the innings information from the given goquery selection
-func (c *Client) parseInningsInfo(inningsDiv *goquery.Selection) models.MatchInningsInfo {
-	var innings models.MatchInningsInfo
-
-	// Extract innings ID from the div ID
-	inningsDiv.Find("div.cb-scrd-itms").Each(func(i int, s *goquery.Selection) {
-		divs := s.Find("div")
-		divCount := divs.Length()
-
-		if divCount >= 6 {
-			var firstCol, secondCol string
-			if divCount > 0 {
-				firstCol = strings.TrimSpace(divs.Eq(0).Text())
-			}
-			if divCount > 1 {
-				secondCol = strings.TrimSpace(divs.Eq(1).Text())
-			}
-
-			// Check if this is batting or bowling data
-			if c.isBattingRow(firstCol, secondCol, divCount) {
-
-				// Parse batting data
-				batsman := models.BatsmanInfo{}
-				divs.Each(func(j int, div *goquery.Selection) {
-					text := strings.TrimSpace(div.Text())
-					html, _ := div.Html()
-
-					switch j {
-					case 0:
-						batsman.Name = text
-					case 1:
-						batsman.Status = c.cleanHTML(html)
-					case 2:
-						batsman.Runs = c.cleanHTML(html)
-					case 3:
-						batsman.Balls = c.cleanHTML(html)
-					case 4:
-						batsman.Fours = c.cleanHTML(html)
-					case 5:
-						batsman.Sixes = c.cleanHTML(html)
-					case 6:
-						if j < divCount {
-							batsman.StrikeRate = c.cleanHTML(html)
-						}
-					}
-				})
-
-				if batsman.Name != "" &&
-					!strings.Contains(strings.ToLower(batsman.Name), "extras") &&
-					!strings.Contains(strings.ToLower(batsman.Name), "total") &&
-					!strings.Contains(strings.ToLower(batsman.Name), "fall of wickets") {
-					innings.BatsmanDetails = append(innings.BatsmanDetails, batsman)
-				}
-			} else {
-
-				// Parse bowling data
-				bowler := models.BowlerInfo{}
-				divs.Each(func(j int, div *goquery.Selection) {
-					text := strings.TrimSpace(div.Text())
-					html, _ := div.Html()
-
-					switch j {
-					case 0:
-						bowler.Name = text
-					case 1:
-						bowler.Overs = c.cleanHTML(html)
-					case 2:
-						bowler.Maidens = c.cleanHTML(html)
-					case 3:
-						bowler.Runs = c.cleanHTML(html)
-					case 4:
-						bowler.Wickets = c.cleanHTML(html)
-					case 5:
-						bowler.NoBalls = c.cleanHTML(html)
-					case 6:
-						bowler.Wides = c.cleanHTML(html)
-					case 7:
-						if j < divCount {
-							bowler.Economy = c.cleanHTML(html)
-						}
-					}
-				})
-
-				if bowler.Name != "" {
-					innings.BowlerDetails = append(innings.BowlerDetails, bowler)
-				}
-			}
-		}
-	})
-
-	return innings
+// num formats a number without trailing zeros
+func num(n models.Num) string {
+	return strconv.FormatFloat(float64(n), 'f', -1, 64)
 }
 
-// isBattingRow determines if the given row represents batting data based on its content
-func (c *Client) isBattingRow(firstCol, secondCol string, divCount int) bool {
-	// Common batting status indicators
-	battingStatuses := []string{
-		"not out", "c ", "b ", "lbw", "run out", "st ", "hit wicket",
-		"obstructing", "handled", "timed out", "*",
+// orderedKeys sorts keys such as "bat_2" and "bat_10" by their numeric suffix
+func orderedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
 	}
-
-	// Common bowling indicators (overs format like "4.0", "10.2")
-	oversPattern := regexp.MustCompile(`^\d+\.\d+$`)
-
-	// If first column is empty, assume it's not batting
-	if oversPattern.MatchString(secondCol) {
-		return false
+	position := func(k string) int {
+		n, _ := strconv.Atoi(k[strings.LastIndex(k, "_")+1:])
+		return n
 	}
-
-	// Check if the second column contains any batting status
-	for _, status := range battingStatuses {
-		if strings.Contains(strings.ToLower(secondCol), status) {
-			return true
-		}
-	}
-
-	// Skip rows that are not relevant to batting
-	skipRows := []string{
-		"extras", "total", "fall of wickets", "bowler", "overs", "maidens",
-		"runs", "wickets", "economy", "nb", "wd",
-	}
-
-	// Check if the first or second column contains any skip indicators
-	for _, skip := range skipRows {
-		if strings.Contains(strings.ToLower(firstCol), skip) ||
-			strings.Contains(strings.ToLower(secondCol), skip) {
-			return false
-		}
-	}
-
-	// If there are 6 to 8 columns and the first column is not empty, assume it's batting
-	if divCount >= 6 && divCount <= 8 && firstCol != "" {
-		return true
-	}
-
-	return false
+	sort.Slice(keys, func(i, j int) bool { return position(keys[i]) < position(keys[j]) })
+	return keys
 }

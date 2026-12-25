@@ -7,6 +7,7 @@ import (
 
 	"github.com/ashish0kumar/crictty/internal/app"
 	"github.com/ashish0kumar/crictty/internal/models"
+	"github.com/ashish0kumar/crictty/internal/vestaboard"
 
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
@@ -55,6 +56,18 @@ var keys = keyMap{
 
 type tickMsg time.Time
 
+// matchesMsg carries the result of a background refresh
+type matchesMsg struct {
+	matches []models.MatchInfo
+	err     error
+}
+
+// boardTickMsg prompts a check of whether the Vestaboard needs updating
+type boardTickMsg time.Time
+
+// boardSentMsg carries the result of sending a board to the Vestaboard
+type boardSentMsg struct{ err error }
+
 // Model represents the state of the application
 type Model struct {
 	app            *app.App
@@ -64,25 +77,67 @@ type Model struct {
 	tickRate       int
 	width          int
 	height         int
+	board          *vestaboard.Updater // nil when no Vestaboard is configured
 }
 
-// NewModel creates a new Model instance with the given app and tick rate
-func NewModel(app *app.App, tickRate int) Model {
+// NewModel creates a new Model instance with the given app and tick rate.
+// The board may be nil.
+func NewModel(app *app.App, tickRate int, board *vestaboard.Updater) Model {
 	return Model{
 		app:            app,
 		selectedMatch:  0,
 		currentInnings: 0,
 		showBowling:    false,
 		tickRate:       tickRate,
+		board:          board,
 	}
 }
 
 // Init initializes the model, setting up the initial state and starting the tick command
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(
-		tea.EnterAltScreen,
-		tickCmd(m.tickRate),
-	)
+	cmds := []tea.Cmd{tea.EnterAltScreen, tickCmd(m.tickRate)}
+	if m.board != nil {
+		cmds = append(cmds, boardTickCmd())
+	}
+	return tea.Batch(cmds...)
+}
+
+// boardTickCmd returns a command that triggers the next Vestaboard check
+func boardTickCmd() tea.Cmd {
+	return tea.Tick(time.Second, func(t time.Time) tea.Msg {
+		return boardTickMsg(t)
+	})
+}
+
+// fetchCmd returns a command that refreshes the matches in the background
+func (m Model) fetchCmd() tea.Cmd {
+	selectedID := m.selectedID()
+	return func() tea.Msg {
+		matches, err := m.app.FetchMatches(selectedID)
+		return matchesMsg{matches, err}
+	}
+}
+
+// selectedID returns the ID of the selected match, or 0 if there is none
+func (m Model) selectedID() uint32 {
+	if m.selectedMatch < len(m.app.Matches) {
+		return m.app.Matches[m.selectedMatch].CricbuzzMatchID
+	}
+	return 0
+}
+
+// setMatches replaces the matches, keeping the same match selected
+func (m *Model) setMatches(matches []models.MatchInfo) {
+	selectedID := m.selectedID()
+	m.app.Matches = matches
+	for i, match := range matches {
+		if match.CricbuzzMatchID == selectedID {
+			m.selectedMatch = i
+			return
+		}
+	}
+	m.selectedMatch = 0
+	m.currentInnings = 0
 }
 
 // tickCmd returns a command that ticks at the specified rate and updates matches
@@ -94,8 +149,6 @@ func tickCmd(tickRate int) tea.Cmd {
 
 // Update handles incoming messages and updates the model state accordingly
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	var cmds []tea.Cmd
-
 	// Handle window size changes
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -134,19 +187,33 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.showBowling = !m.showBowling
 		}
 
-	// Handle tick messages to update matches
+	// Refresh the matches, the next tick is scheduled once the refresh is done
 	case tickMsg:
-		cmds = append(cmds, tea.Cmd(func() tea.Msg {
-			if err := m.app.UpdateMatches(); err != nil {
-				return err
+		return m, m.fetchCmd()
+
+	case matchesMsg:
+		if msg.err == nil {
+			m.setMatches(msg.matches)
+		}
+		return m, tickCmd(m.tickRate)
+
+	// Update the Vestaboard when something worth showing has happened
+	case boardTickMsg:
+		cmds := []tea.Cmd{boardTickCmd()}
+		if m.selectedMatch < len(m.app.Matches) {
+			if board, ok := m.board.Next(m.app.Matches[m.selectedMatch], time.Time(msg)); ok {
+				cmds = append(cmds, func() tea.Msg {
+					return boardSentMsg{m.board.Send(board)}
+				})
 			}
-			return nil
-		}))
+		}
+		return m, tea.Batch(cmds...)
+
+	case boardSentMsg:
+		m.board.Sent(msg.err, time.Now())
 	}
 
-	// Always schedule the next tick unless quitting
-	cmds = append(cmds, tickCmd(m.tickRate))
-	return m, tea.Batch(cmds...)
+	return m, nil
 }
 
 // View renders the current state of the model as a string
@@ -184,6 +251,10 @@ func (m Model) View() string {
 	// Help
 	content.WriteString("\n")
 	content.WriteString(helpStyle.Render("q: quit • ←→: matches • ↑↓: innings • b: batting/bowling"))
+	if m.board != nil {
+		content.WriteString("\n")
+		content.WriteString(helpStyle.Render(m.board.Status()))
+	}
 
 	return m.centerHorizontally(content.String())
 }

@@ -32,6 +32,7 @@ Beautiful, minimal TUI cricket scorecard viewer
 - **Complete Scorecards:** Detailed batting and bowling statistics
 - **Innings Navigation:** Browse through all innings with ease
 - **Multi-Match Support:** Switch between multiple live matches
+- **Vestaboard:** Show the selected match on your [Vestaboard](https://www.vestaboard.com)
 - **Clean Interface:** Minimal, terminal-friendly design
 
 ## Installation
@@ -94,12 +95,63 @@ crictty --help
 | **`b`** | Toggle batting/bowling view |
 | **`q`** | Quit application |
 
+## Vestaboard
+
+crictty can keep a [Vestaboard](https://www.vestaboard.com) flagship up to date with the
+match you have selected, for as long as it is running. Create a Cloud API token with write
+permission ([instructions](https://docs.vestaboard.com/docs/read-write-api/authentication))
+and put it in `~/.crictty.env`, or in `.env` in the directory you run crictty from:
+
+```bash
+VESTABOARD_API_KEY=your-token
+
+# Optional
+VESTABOARD_THEME=auto   # see below
+VESTABOARD_OVERS=1      # update every this many overs
+```
+
+Environment variables with the same names take precedence. Use `--no-vestaboard` to leave
+the board alone for a session.
+
+### When it updates
+
+- Straight away for a wicket, a change of innings, a break in play, or a result
+- At the end of every over, or every `VESTABOARD_OVERS` overs
+- After 15 minutes without any of those, if the score has changed
+- A few seconds after you switch to another match
+
+News arrives at the `--tick-rate`, and updates are at least 16 seconds apart because
+Vestaboard limits how often messages can be sent.
+
+### What it shows
+
+| Stage | Lines |
+|-------|-------|
+| Limited overs, batting first | Score, overs, run rate, projected score |
+| Run chase, including the fourth innings of a Test | Score, runs needed, overs left, required run rate |
+| Test, first innings | Score, overs, both batters |
+| Test, second and third innings | Score, lead or trail, both batters |
+| Finished | Both scores and the result |
+
+### Themes
+
+The theme sets the colours of the border. Set it with `VESTABOARD_THEME` or `--theme`:
+
+| Theme | Border |
+|-------|--------|
+| `auto` | Colours of a team that is playing, or no border if neither has a theme |
+| `none` | No border |
+| A team, such as `"Brisbane Heat"` | That team's colours |
+| Colours, such as `yellow,green` | One or two of red, orange, yellow, green, blue, violet, white, black |
+
+Team colours, and which team wins when both have a theme, are listed in
+[`theme.go`](internal/vestaboard/theme.go).
+
 ## Dependencies
 
 - [Bubble Tea](https://github.com/charmbracelet/bubbletea) - TUI framework
 - [Lipgloss](https://github.com/charmbracelet/lipgloss) - Styling and layout
 - [Cobra](https://github.com/spf13/cobra) - CLI framework
-- [goquery](https://github.com/PuerkitoBio/goquery) - HTML parsing
 
 ## Acknowledgments
 

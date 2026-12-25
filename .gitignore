@@ -1,2 +1,5 @@
 # bin
 crictty
+
+# local settings
+.env
