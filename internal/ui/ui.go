@@ -95,7 +95,7 @@ func NewModel(app *app.App, tickRate int, board *vestaboard.Updater) Model {
 
 // Init initializes the model, setting up the initial state and starting the tick command
 func (m Model) Init() tea.Cmd {
-	cmds := []tea.Cmd{tea.EnterAltScreen, tickCmd(m.tickRate)}
+	cmds := []tea.Cmd{tea.EnterAltScreen, tickCmd(m.tickRate), m.windowTitle()}
 	if m.board != nil {
 		cmds = append(cmds, boardTickCmd())
 	}
@@ -145,6 +145,34 @@ func (m *Model) setMatches(matches []models.MatchInfo) {
 	m.currentInnings = 0
 }
 
+// windowTitle sets the terminal title to the teams and latest score of the
+// selected match, or to the match status before play starts
+func (m Model) windowTitle() tea.Cmd {
+	if m.selectedMatch >= len(m.app.Matches) {
+		return tea.SetWindowTitle("crictty")
+	}
+	match := m.app.Matches[m.selectedMatch]
+	header := match.CricbuzzInfo.MatchHeader
+	title := match.MatchShortName
+	if header.Team1.ShortName != "" && header.Team2.ShortName != "" {
+		title = fmt.Sprintf("%s v %s", header.Team1.ShortName, header.Team2.ShortName)
+	}
+
+	var latest *models.InningsScore
+	for i, in := range match.CricbuzzInfo.Miniscore.MatchScoreDetails.InningsScoreList {
+		if latest == nil || in.InningsID > latest.InningsID {
+			latest = &match.CricbuzzInfo.Miniscore.MatchScoreDetails.InningsScoreList[i]
+		}
+	}
+	switch {
+	case latest != nil && (latest.Score > 0 || latest.Overs > 0 || latest.Wickets > 0):
+		title += " · " + m.formatInningsScore(*latest)
+	case header.Status != "":
+		title += " · " + header.Status
+	}
+	return tea.SetWindowTitle(title)
+}
+
 // tickCmd returns a command that ticks at the specified rate and updates matches
 func tickCmd(tickRate int) tea.Cmd {
 	return tea.Tick(time.Duration(tickRate)*time.Millisecond, func(t time.Time) tea.Msg {
@@ -170,12 +198,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.selectedMatch--
 				m.currentInnings = 0
 				m.showBowling = false
+				return m, m.windowTitle()
 			}
 		case key.Matches(msg, keys.Right):
 			if m.selectedMatch < len(m.app.Matches)-1 {
 				m.selectedMatch++
 				m.currentInnings = 0
 				m.showBowling = false
+				return m, m.windowTitle()
 			}
 		case key.Matches(msg, keys.Up):
 			if m.currentInnings > 0 {
@@ -200,7 +230,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil {
 			m.setMatches(msg.matches)
 		}
-		return m, tickCmd(m.tickRate)
+		return m, tea.Batch(tickCmd(m.tickRate), m.windowTitle())
 
 	// Update the Vestaboard when something worth showing has happened
 	case boardTickMsg:
