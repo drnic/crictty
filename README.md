@@ -111,8 +111,9 @@ VESTABOARD_OVERS=1      # update every this many overs
 ```
 
 You can instead put the token alone in `~/.vestaboard_api_key`; it is used when no
-`VESTABOARD_API_KEY` is set. Environment variables with the same names take precedence. Use `--no-vestaboard` to leave
-the board alone for a session.
+`VESTABOARD_API_KEY` is set. Environment variables with the same names take precedence. Use `--vestaboard-off` to leave
+the board alone for a session, or `--vestaboard` to make crictty exit with an error
+if it cannot find an API key.
 
 ### When it updates
 
@@ -136,7 +137,7 @@ Vestaboard limits how often messages can be sent.
 
 ### Themes
 
-The theme sets the colours of the border. Set it with `VESTABOARD_THEME` or `--theme`:
+The theme sets the colours of the border. Set it with `VESTABOARD_THEME` or `--vestaboard-theme`:
 
 | Theme | Border |
 |-------|--------|

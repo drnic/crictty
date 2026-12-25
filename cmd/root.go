@@ -18,6 +18,7 @@ var (
 	matchID  string
 	theme    string
 	noBoard  bool
+	useBoard bool
 )
 
 // rootCmd represents the base command when called without any subcommands
@@ -42,8 +43,9 @@ func Execute() error {
 func init() {
 	rootCmd.Flags().IntVarP(&tickRate, "tick-rate", "t", 40000, "Sets match details refresh rate in milliseconds")
 	rootCmd.Flags().StringVarP(&matchID, "match-id", "m", "0", "ID of the match to follow live")
-	rootCmd.Flags().StringVar(&theme, "theme", "", "Vestaboard border: auto, none, a team name, or colours such as yellow,green")
-	rootCmd.Flags().BoolVar(&noBoard, "no-vestaboard", false, "Do not update the Vestaboard, even if an API key is configured")
+	rootCmd.Flags().StringVar(&theme, "vestaboard-theme", "", "Vestaboard border: auto, none, a team name, or colours such as yellow,green")
+	rootCmd.Flags().BoolVar(&useBoard, "vestaboard", false, "Require the Vestaboard: exit with an error if no API key is configured")
+	rootCmd.Flags().BoolVar(&noBoard, "vestaboard-off", false, "Do not update the Vestaboard, even if an API key is configured")
 }
 
 // runCrictty is the main function that runs the application
@@ -51,6 +53,9 @@ func runCrictty(cmd *cobra.Command, args []string) error {
 	// Validate matchID input
 	if matchID != "0" && !isValidMatchID(matchID) {
 		return fmt.Errorf("invalid match ID format")
+	}
+	if useBoard && noBoard {
+		return fmt.Errorf("--vestaboard and --vestaboard-off cannot be used together")
 	}
 
 	// Set up the Vestaboard, if one is configured
@@ -60,7 +65,10 @@ func runCrictty(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
-		if cmd.Flags().Changed("theme") {
+		if useBoard && config.APIKey == "" {
+			return fmt.Errorf("--vestaboard: no Vestaboard API key found; set VESTABOARD_API_KEY in the environment, ./.env or ~/.crictty.env, or put the key in ~/.vestaboard_api_key")
+		}
+		if cmd.Flags().Changed("vestaboard-theme") {
 			config.Theme = theme
 		}
 		if board, err = vestaboard.New(config); err != nil {
