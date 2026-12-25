@@ -17,16 +17,19 @@ type Config struct {
 }
 
 // LoadConfig reads VESTABOARD_* settings from the environment, falling back to
-// ./.env and then ~/.crictty.env
+// ./.env and then ~/.crictty.env. If no API key is set in any of those, it is
+// read from ~/.vestaboard_api_key, a file holding only the key.
 func LoadConfig() (Config, error) {
 	files := []string{".env"}
+	keyFile := ""
 	if home, err := os.UserHomeDir(); err == nil {
 		files = append(files, filepath.Join(home, ".crictty.env"))
+		keyFile = filepath.Join(home, ".vestaboard_api_key")
 	}
-	return loadConfig(files)
+	return loadConfig(files, keyFile)
 }
 
-func loadConfig(files []string) (Config, error) {
+func loadConfig(files []string, keyFile string) (Config, error) {
 	config := Config{Theme: "auto", Overs: 1}
 
 	settings := map[string]string{}
@@ -43,6 +46,13 @@ func loadConfig(files []string) (Config, error) {
 	}
 
 	config.APIKey = setting("VESTABOARD_API_KEY")
+	if config.APIKey == "" && keyFile != "" {
+		key, err := os.ReadFile(keyFile)
+		if err != nil && !os.IsNotExist(err) {
+			return config, err
+		}
+		config.APIKey = strings.TrimSpace(string(key))
+	}
 	if v := setting("VESTABOARD_THEME"); v != "" {
 		config.Theme = v
 	}

@@ -110,7 +110,8 @@ VESTABOARD_THEME=auto   # see below
 VESTABOARD_OVERS=1      # update every this many overs
 ```
 
-Environment variables with the same names take precedence. Use `--no-vestaboard` to leave
+You can instead put the token alone in `~/.vestaboard_api_key`; it is used when no
+`VESTABOARD_API_KEY` is set. Environment variables with the same names take precedence. Use `--no-vestaboard` to leave
 the board alone for a session.
 
 ### When it updates

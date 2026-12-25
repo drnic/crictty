@@ -253,11 +253,27 @@ func TestLoadConfig(t *testing.T) {
 	os.WriteFile(home, []byte("VESTABOARD_API_KEY=xyz\nVESTABOARD_OVERS=5   # Tests\n"), 0o600)
 	t.Setenv("VESTABOARD_THEME", "none")
 
-	config, err := loadConfig([]string{local, home, filepath.Join(dir, "missing")})
+	keyFile := filepath.Join(dir, "key")
+	os.WriteFile(keyFile, []byte("fromfile\n"), 0o600)
+
+	config, err := loadConfig([]string{local, home, filepath.Join(dir, "missing")}, keyFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := (Config{APIKey: "abc", Theme: "none", Overs: 5}); config != want {
 		t.Errorf("got %+v, want %+v", config, want)
+	}
+
+	// The key file is used only when no other setting gives a key
+	config, err = loadConfig(nil, keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.APIKey != "fromfile" {
+		t.Errorf("got key %q from key file, want %q", config.APIKey, "fromfile")
+	}
+	config, err = loadConfig(nil, filepath.Join(dir, "missing"))
+	if err != nil || config.APIKey != "" {
+		t.Errorf("missing key file: got key %q, err %v", config.APIKey, err)
 	}
 }
