@@ -120,10 +120,18 @@ func runCrictty(cmd *cobra.Command, args []string) error {
 
 	// Start main UI
 	model := ui.NewModel(cricketApp, tickRate, board)
-	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	p := tea.NewProgram(model, tea.WithAltScreen())
 
-	if _, err := p.Run(); err != nil {
+	final, err := p.Run()
+	if err != nil {
 		return fmt.Errorf("error running program: %v", err)
+	}
+
+	// Leave the selected match in the scrollback so it is easy to copy or re-run
+	if m, ok := final.(ui.Model); ok {
+		if id := m.SelectedMatchID(); id != 0 {
+			fmt.Printf("crictty --match-id %d\n", id)
+		}
 	}
 
 	return nil

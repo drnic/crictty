@@ -126,6 +126,11 @@ func (m Model) selectedID() uint32 {
 	return 0
 }
 
+// SelectedMatchID returns the ID of the selected match, or 0 if there is none
+func (m Model) SelectedMatchID() uint32 {
+	return m.selectedID()
+}
+
 // setMatches replaces the matches, keeping the same match selected
 func (m *Model) setMatches(matches []models.MatchInfo) {
 	selectedID := m.selectedID()
