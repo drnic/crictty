@@ -222,10 +222,12 @@ func TestSend(t *testing.T) {
 	status := http.StatusOK
 	var token string
 	var got struct{ Characters [][]int }
+	var reply string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token = r.Header.Get("X-Vestaboard-Token")
 		_ = json.NewDecoder(r.Body).Decode(&got)
 		w.WriteHeader(status)
+		_, _ = w.Write([]byte(reply))
 	}))
 	defer server.Close()
 
@@ -240,6 +242,17 @@ func TestSend(t *testing.T) {
 	status = http.StatusForbidden
 	if err := u.Send(Board{}); err == nil || strings.Contains(err.Error(), "secret") {
 		t.Errorf("unexpected error %v", err)
+	}
+
+	// A message that is already on the board is a success, but other conflicts are not
+	status = http.StatusConflict
+	reply = `{"status":"error","message":"This message is currently displayed on the Vestaboard"}`
+	if err := u.Send(Board{}); err != nil {
+		t.Errorf("unexpected error %v", err)
+	}
+	reply = `{"status":"error","message":"Something else"}`
+	if err := u.Send(Board{}); err == nil {
+		t.Error("expected an error for an unrelated conflict")
 	}
 }
 

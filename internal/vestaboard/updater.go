@@ -151,5 +151,9 @@ func (u *Updater) Send(board Board) error {
 		return fmt.Errorf("API key rejected (%s)", resp.Status)
 	}
 	detail, _ := io.ReadAll(io.LimitReader(resp.Body, 80))
+	// The board already shows this message, such as after restarting crictty
+	if resp.StatusCode == http.StatusConflict && strings.Contains(string(detail), "currently displayed") {
+		return nil
+	}
 	return fmt.Errorf("%s %s", resp.Status, strings.Join(strings.Fields(string(detail)), " "))
 }
