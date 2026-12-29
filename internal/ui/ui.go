@@ -14,7 +14,11 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-const mainWidth = 65 // Width of the main content area, adjust as needed
+const (
+	mainWidth    = 65 // Preferred width of the main content area
+	minWidth     = 28 // Narrowest width the content is laid out for
+	minNameWidth = 12 // Narrowest player name column before a column is dropped
+)
 
 // keyMap defines the key bindings for the application
 type keyMap struct {
@@ -262,15 +266,7 @@ func (m Model) View() string {
 
 	// Match tabs
 	if len(m.app.Matches) > 1 {
-		var tabs []string
-		for i, name := range m.app.GetMatchNames() {
-			style := tabStyle
-			if i == m.selectedMatch {
-				style = activeTabStyle
-			}
-			tabs = append(tabs, style.Render(name))
-		}
-		content.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, tabs...))
+		content.WriteString(m.renderMatchTabs())
 		content.WriteString("\n")
 	}
 
@@ -278,20 +274,70 @@ func (m Model) View() string {
 	if m.selectedMatch < len(m.app.Matches) {
 		match := m.app.Matches[m.selectedMatch]
 		content.WriteString(m.renderMatchInfo(match))
-		var match_id = fmt.Sprintf("Match id : %d", match.CricbuzzMatchID)
-		content.WriteString(helpStyle.Render(match_id))
-		content.WriteString("\n")
+		if !m.compact() {
+			content.WriteString(helpStyle.Render(fmt.Sprintf("Match id : %d", match.CricbuzzMatchID)))
+			content.WriteString("\n")
+		}
 	}
 
 	// Help
 	content.WriteString("\n")
-	content.WriteString(helpStyle.Render("q: quit • ←→: matches • ↑↓: innings • b: batting/bowling"))
+	help := "q: quit • ←→: matches • ↑↓: innings • b: batting/bowling"
+	if m.compact() {
+		help = "q quit • ←→ match • ↑↓ innings • b bat/bowl"
+	}
+	content.WriteString(helpStyle.Render(help))
 	if m.board != nil {
 		content.WriteString("\n")
 		content.WriteString(helpStyle.Render(m.board.Status()))
 	}
 
 	return m.centerHorizontally(content.String())
+}
+
+// contentWidth returns the width to lay the content out in, which is narrower
+// than mainWidth when the terminal is. The width is 0 until it is known.
+func (m Model) contentWidth() int {
+	if m.width == 0 {
+		return mainWidth
+	}
+	return max(minWidth, min(mainWidth, m.width))
+}
+
+// compact reports whether the terminal is too narrow for the full layout, such
+// as on a phone
+func (m Model) compact() bool {
+	return m.contentWidth() < mainWidth
+}
+
+// spread places two blocks at opposite edges of the content area. It reports
+// false if they do not fit next to each other.
+func (m Model) spread(left, right string) (string, bool) {
+	gap := m.contentWidth() - lipgloss.Width(left) - lipgloss.Width(right)
+	if gap < 1 {
+		return "", false
+	}
+	return lipgloss.JoinHorizontal(lipgloss.Top, left, strings.Repeat(" ", gap), right), true
+}
+
+// renderMatchTabs renders a tab per match, or only the selected match and its
+// position when the tabs do not fit
+func (m Model) renderMatchTabs() string {
+	names := m.app.GetMatchNames()
+	var tabs []string
+	for i, name := range names {
+		style := tabStyle
+		if i == m.selectedMatch {
+			style = activeTabStyle
+		}
+		tabs = append(tabs, style.Render(name))
+	}
+	row := lipgloss.JoinHorizontal(lipgloss.Top, tabs...)
+	if m.width == 0 || lipgloss.Width(row) <= m.width {
+		return row
+	}
+	return scoreStyle.Render(names[m.selectedMatch]) +
+		helpStyle.Render(fmt.Sprintf("  %d/%d", m.selectedMatch+1, len(names)))
 }
 
 // centerHorizontally centers the content horizontally in the terminal
@@ -319,11 +365,15 @@ func (m Model) renderNotFoundMessage() string {
 
 // styleNotFoundMessage styles the "no matches" message
 func (m Model) styleNotFoundMessage(content string) string {
+	width, padding := mainWidth, 4
+	if m.width > 0 && m.width < mainWidth+2 {
+		width, padding = max(minWidth, m.width)-2, 1 // leave room for the border
+	}
 	return tabStyle.
-		Width(mainWidth).
-		MarginTop((m.height-20)/2).
-		MarginLeft((m.width-mainWidth)/2).
-		Padding(0, 4).
+		Width(width).
+		MarginTop(max(0, (m.height-20)/2)).
+		MarginLeft(max(0, (m.width-width-2)/2)).
+		Padding(0, padding).
 		Render(content)
 }
 
@@ -338,6 +388,9 @@ func (m Model) renderMatchInfo(match models.MatchInfo) string {
 			match.CricbuzzInfo.MatchHeader.Team2.ShortName,
 			match.CricbuzzInfo.MatchHeader.MatchFormat)
 		headerStyled := activeTabStyle.Align(lipgloss.Center)
+		if m.compact() {
+			headerStyled = scoreStyle
+		}
 		content.WriteString(headerStyled.Render(header))
 		content.WriteString("\n")
 	}
@@ -362,69 +415,29 @@ func (m Model) renderMatchInfo(match models.MatchInfo) string {
 
 // renderTeamScores renders the scores of both teams in a match
 func (m Model) renderTeamScores(scoreDetails models.MatchScoreDetails) string {
-	var content strings.Builder
-
 	if len(scoreDetails.InningsScoreList) == 0 {
 		return ""
 	}
 
-	leftWidth := mainWidth / 2
-	rightWidth := mainWidth / 2
-
-	var leftSide, rightSide strings.Builder
-
-	// First innings (left side)
-	if len(scoreDetails.InningsScoreList) > 0 {
-		innings := scoreDetails.InningsScoreList[0]
-		scoreText := m.formatInningsScore(innings)
-		leftSide.WriteString(scoreStyle.Render(scoreText))
-
-		// Third innings below first innings
-		if len(scoreDetails.InningsScoreList) > 2 {
-			innings3 := scoreDetails.InningsScoreList[2]
-			scoreText3 := m.formatInningsScore(innings3)
-			leftSide.WriteString("\n")
-			leftSide.WriteString(scoreStyle.Render(scoreText3))
+	// The first and third innings go on the left, the others on the right
+	var all, left, right []string
+	for i, innings := range scoreDetails.InningsScoreList {
+		score := scoreStyle.Render(m.formatInningsScore(innings))
+		all = append(all, score)
+		if i%2 == 0 {
+			left = append(left, score)
+		} else {
+			right = append(right, score)
 		}
 	}
 
-	// Second innings (right side)
-	if len(scoreDetails.InningsScoreList) > 1 {
-		innings := scoreDetails.InningsScoreList[1]
-		scoreText := m.formatInningsScore(innings)
-		rightSide.WriteString(scoreStyle.Render(scoreText))
-
-		// Fourth innings below second innings
-		if len(scoreDetails.InningsScoreList) > 3 {
-			innings4 := scoreDetails.InningsScoreList[3]
-			scoreText4 := m.formatInningsScore(innings4)
-			rightSide.WriteString("\n")
-			rightSide.WriteString(scoreStyle.Render(scoreText4))
-		}
+	row, ok := m.spread(
+		lipgloss.JoinVertical(lipgloss.Left, left...),
+		lipgloss.JoinVertical(lipgloss.Right, right...))
+	if !ok {
+		return strings.Join(all, "\n")
 	}
-
-	// Style containers
-	leftContainer := lipgloss.NewStyle().
-		Width(leftWidth).
-		Align(lipgloss.Left).
-		Render(leftSide.String())
-
-	rightContainer := lipgloss.NewStyle().
-		Width(rightWidth).
-		Align(lipgloss.Right).
-		Render(rightSide.String())
-
-	// Join horizontally
-	teamScoresRow := lipgloss.JoinHorizontal(lipgloss.Top, leftContainer, rightContainer)
-
-	// Center the row
-	centeredRow := lipgloss.NewStyle().
-		Width(mainWidth).
-		Align(lipgloss.Center).
-		Render(teamScoresRow)
-
-	content.WriteString(centeredRow)
-	return content.String()
+	return row
 }
 
 // formatInningsScore formats the innings score for display
@@ -453,63 +466,53 @@ func (m Model) formatInningsScore(innings models.InningsScore) string {
 func (m Model) renderCurrentInnings(miniscore models.CricbuzzMiniscore) string {
 	var content strings.Builder
 
+	statusGap := "\n\n\n"
+	if m.compact() {
+		statusGap = "\n\n"
+	}
+
 	// Show live if there is no status and the match is in progress
 	if miniscore.Status == "" && miniscore.MatchScoreDetails.State == "In Progress" {
 		content.WriteString(statusStyle.Render("1st Innings"))
-		content.WriteString("\n\n\n")
+		content.WriteString(statusGap)
 	}
 
 	// Match status
 	if miniscore.Status != "" {
-		statusStyled := statusStyle.Width(mainWidth).Align(lipgloss.Center)
+		statusStyled := statusStyle.Width(m.contentWidth()).Align(lipgloss.Center)
 		content.WriteString(statusStyled.Render(miniscore.Status))
-		content.WriteString("\n\n\n")
+		content.WriteString(statusGap)
 	}
-
-	var leftSide, rightSide strings.Builder
 
 	// Left side - Current batsmen
 	striker := fmt.Sprintf("%s %d(%d)*",
 		miniscore.BatsmanStriker.BatName,
 		miniscore.BatsmanStriker.BatRuns,
 		miniscore.BatsmanStriker.BatBalls)
-	leftSide.WriteString(scoreStyle.Render(striker))
-	leftSide.WriteString("\n")
 
 	nonStriker := fmt.Sprintf("%s %d(%d)",
 		miniscore.BatsmanNonStriker.BatName,
 		miniscore.BatsmanNonStriker.BatRuns,
 		miniscore.BatsmanNonStriker.BatBalls)
-	leftSide.WriteString(scoreStyle.Render(nonStriker))
 
 	// Right side - Current bowler
 	bowlerName := miniscore.BowlerStriker.BowlName
-	rightSide.WriteString(scoreStyle.Render(bowlerName))
-	rightSide.WriteString("\n")
 
 	bowlerFigures := fmt.Sprintf("%d-%d (%.1f)",
 		miniscore.BowlerStriker.BowlWkts,
 		miniscore.BowlerStriker.BowlRuns,
 		miniscore.BowlerStriker.BowlOvs)
-	rightSide.WriteString(scoreStyle.Render(bowlerFigures))
 
-	// Layout current batsmen and bowler
-	leftWidth := mainWidth * 2 / 3
-	rightWidth := mainWidth / 3
+	batsmen := lipgloss.JoinVertical(lipgloss.Left,
+		scoreStyle.Render(striker), scoreStyle.Render(nonStriker))
+	bowler := lipgloss.JoinVertical(lipgloss.Right,
+		scoreStyle.Render(bowlerName), scoreStyle.Render(bowlerFigures))
 
-	leftContainer := lipgloss.NewStyle().
-		Width(leftWidth).
-		Align(lipgloss.Left).
-		Render(leftSide.String())
-
-	rightContainer := lipgloss.NewStyle().
-		Width(rightWidth).
-		Align(lipgloss.Right).
-		Render(rightSide.String())
-
-	// Join horizontally
-	currentInningsRow := lipgloss.JoinHorizontal(lipgloss.Top, leftContainer, rightContainer)
-	content.WriteString(currentInningsRow)
+	row, ok := m.spread(batsmen, bowler)
+	if !ok {
+		row = lipgloss.JoinVertical(lipgloss.Center, batsmen, bowler)
+	}
+	content.WriteString(row)
 
 	return content.String()
 }
@@ -524,11 +527,10 @@ func (m Model) renderCurrentInningsScorecard(innings models.MatchInningsInfo, in
 	inningsIndicator := m.renderInningsIndicator(inningsNumber, len(match.Scorecard))
 	scorecardTabs := m.renderScorecardTabs()
 
-	headerRow := lipgloss.JoinHorizontal(
-		lipgloss.Top,
-		lipgloss.NewStyle().Width(30).Align(lipgloss.Left).Render(inningsIndicator),
-		lipgloss.NewStyle().Width(mainWidth-30).Align(lipgloss.Right).Render(scorecardTabs),
-	)
+	headerRow, ok := m.spread(inningsIndicator, scorecardTabs)
+	if !ok {
+		headerRow = lipgloss.JoinVertical(lipgloss.Center, inningsIndicator, scorecardTabs)
+	}
 
 	content.WriteString(fmt.Sprintf("\n%s\n", headerRow))
 
@@ -591,7 +593,46 @@ func (m Model) renderScorecardTabs() string {
 	}
 
 	tabs := lipgloss.JoinHorizontal(lipgloss.Center, battingTab, bowlingTab)
+	if m.compact() {
+		return tabs
+	}
 	return lipgloss.NewStyle().MarginBottom(1).Render(tabs)
+}
+
+// renderTableRow lays out a player name and five statistics across the content
+// area. The columns tighten on a narrow terminal, and the last one is dropped
+// if there would be too little room for the name.
+func (m Model) renderTableRow(style lipgloss.Style, name string, stats ...string) string {
+	widths := []int{5, 4, 4, 3, 8}
+	if m.compact() {
+		widths = []int{4, 3, 3, 2, 6}
+	}
+
+	nameWidth := func() int {
+		w := m.contentWidth() - 2 // the style pads each side
+		for _, col := range widths {
+			w -= col + 1
+		}
+		return w
+	}
+	if nameWidth() < minNameWidth {
+		widths = widths[:len(widths)-1]
+	}
+
+	row := fmt.Sprintf("%-*s", nameWidth(), truncateString(name, nameWidth()))
+	for i, col := range widths {
+		row += fmt.Sprintf(" %*s", col, stats[i])
+	}
+	return style.Render(row)
+}
+
+// playerRowStyle returns the style of a player's row, without the blank line
+// above it on a narrow terminal so that a whole innings fits on a phone
+func (m Model) playerRowStyle() lipgloss.Style {
+	if m.compact() {
+		return rowStyle.MarginTop(0)
+	}
+	return rowStyle
 }
 
 // renderBattingCard renders the batting scoreboard for the current innings
@@ -602,23 +643,13 @@ func (m Model) renderBattingCard(batsmen []models.BatsmanInfo) string {
 
 	var content strings.Builder
 
-	otherColumnsWidth := 24 // 5 + 5 + 3 + 3 + 8 for R, B, 4s, 6s, S/R
-	nameWidth := mainWidth - otherColumnsWidth - 7
-
-	// Dynamic header formatting
-	headerFormat := fmt.Sprintf("%%-%ds %%5s %%4s %%4s %%3s %%8s", nameWidth)
-	headerRow := fmt.Sprintf(headerFormat, "Batsman", "R", "B", "4s", "6s", "S/R")
-
-	content.WriteString(tableHeaderStyle.Render(headerRow))
+	content.WriteString(m.renderTableRow(tableHeaderStyle, "Batsman", "R", "B", "4s", "6s", "S/R"))
 	content.WriteString("\n")
 
 	// Separator line
-	separator := strings.Repeat("─", mainWidth)
+	separator := strings.Repeat("─", m.contentWidth())
 	content.WriteString(helpStyle.Render(separator))
 	content.WriteString("\n")
-
-	// Data rows with dynamic formatting
-	rowFormat := fmt.Sprintf("%%-%ds %%5s %%4s %%4s %%3s %%8s", nameWidth)
 
 	// Data rows
 	for _, bat := range batsmen {
@@ -629,15 +660,15 @@ func (m Model) renderBattingCard(batsmen []models.BatsmanInfo) string {
 			!strings.Contains(strings.ToLower(bat.Status), "not out")
 
 		// Player stats row
-		nameRow := fmt.Sprintf(rowFormat,
-			truncateString(bat.Name, nameWidth),
+		nameRow := m.renderTableRow(m.playerRowStyle(),
+			bat.Name,
 			bat.Runs,
 			bat.Balls,
 			bat.Fours,
 			bat.Sixes,
 			bat.StrikeRate)
 
-		content.WriteString(rowStyle.Render(nameRow))
+		content.WriteString(nameRow)
 		content.WriteString("\n")
 
 		// Dismissal info below name
@@ -645,7 +676,7 @@ func (m Model) renderBattingCard(batsmen []models.BatsmanInfo) string {
 			dismissalInfo := strings.TrimSpace(bat.Status)
 			dismissalRow := dismissalInfo
 			dismissalStyle := lipgloss.NewStyle().
-				Width(mainWidth).
+				Width(m.contentWidth()).
 				Align(lipgloss.Left).
 				PaddingLeft(1).
 				Foreground(lipgloss.Color("8"))
@@ -654,7 +685,7 @@ func (m Model) renderBattingCard(batsmen []models.BatsmanInfo) string {
 		} else {
 			dismissalRow := "not out"
 			dismissalStyle := lipgloss.NewStyle().
-				Width(mainWidth).
+				Width(m.contentWidth()).
 				Align(lipgloss.Left).
 				PaddingLeft(1).
 				Foreground(lipgloss.Color("8"))
@@ -674,37 +705,26 @@ func (m Model) renderBowlingCard(bowlers []models.BowlerInfo) string {
 
 	var content strings.Builder
 
-	// Calculate dynamic name column width
-	otherColumnsWidth := 24 // 5 + 4 + 4 + 3 + 8 for O, M, R, W, Econ
-	nameWidth := mainWidth - otherColumnsWidth - 7
-
-	// Dynamic header formatting
-	headerFormat := fmt.Sprintf("%%-%ds %%5s %%4s %%4s %%3s %%8s", nameWidth)
-	headerRow := fmt.Sprintf(headerFormat, "Bowler", "O", "M", "R", "W", "Econ")
-
-	content.WriteString(tableHeaderStyle.Render(headerRow))
+	content.WriteString(m.renderTableRow(tableHeaderStyle, "Bowler", "O", "M", "R", "W", "Econ"))
 	content.WriteString("\n")
 
 	// Separator line
-	separator := strings.Repeat("─", mainWidth)
+	separator := strings.Repeat("─", m.contentWidth())
 	content.WriteString(helpStyle.Render(separator))
 	content.WriteString("\n")
-
-	// Data rows with dynamic formatting
-	rowFormat := fmt.Sprintf("%%-%ds %%5s %%4s %%4s %%3s %%8s", nameWidth)
 
 	// Data rows
 	for _, bowl := range bowlers {
 		// Bowler stats row
-		nameRow := fmt.Sprintf(rowFormat,
-			truncateString(bowl.Name, nameWidth),
+		nameRow := m.renderTableRow(m.playerRowStyle(),
+			bowl.Name,
 			bowl.Overs,
 			bowl.Maidens,
 			bowl.Runs,
 			bowl.Wickets,
 			bowl.Economy)
 
-		content.WriteString(rowStyle.Render(nameRow))
+		content.WriteString(nameRow)
 		content.WriteString("\n")
 	}
 
@@ -713,8 +733,9 @@ func (m Model) renderBowlingCard(bowlers []models.BowlerInfo) string {
 
 // truncateString truncates a string to a maximum length and appends "..." if truncated
 func truncateString(s string, maxLen int) string {
-	if len(s) <= maxLen {
+	runes := []rune(s)
+	if len(runes) <= maxLen {
 		return s
 	}
-	return s[:maxLen-3] + "..."
+	return string(runes[:maxLen-3]) + "..."
 }

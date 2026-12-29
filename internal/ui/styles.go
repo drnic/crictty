@@ -11,8 +11,9 @@ var (
 			BorderForeground(lipgloss.Color("8")).
 			Padding(0, 1)
 
+	// The border uses the terminal's text color, to be visible on any background
 	activeTabStyle = tabStyle.
-			BorderForeground(lipgloss.Color("15")).
+			UnsetBorderForeground().
 			Bold(true)
 
 	scoreStyle = lipgloss.NewStyle().
